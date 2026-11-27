@@ -248,6 +248,7 @@ include_once __DIR__ . '/../includes/header.php';
                 </div>
             </div>
 
+            <p><a class="btn btn-outline-primary" href="semana_atendimento.php">Ver atendimento da semana</a></p>
             <!-- Opções de Visualização -->
             <div class="mb-3">
                 <div class="btn-group" role="group">
