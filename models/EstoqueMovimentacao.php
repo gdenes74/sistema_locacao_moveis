@@ -119,7 +119,9 @@ class EstoqueMovimentacao {
         ?int $ignorarPedidoId = null,
         array $itensContextoAtual = []
     ): array {
-        return $this->consultarDisponibilidadeInterna(
+        $dataInicio = $this->normalizarData($dataInicio);
+        $dataFim = $this->normalizarData($dataFim);
+        $resultado = $this->consultarDisponibilidadeInterna(
             $produtoId,
             $dataInicio,
             $horaInicio,
@@ -132,6 +134,70 @@ class EstoqueMovimentacao {
             [],
             $itensContextoAtual
         );
+        if (empty($dataInicio) || empty($dataFim)) return $resultado;
+        try {
+            require_once __DIR__ . '/ReusoLogistico.php';
+            $itens = $itensContextoAtual ?: [['produto_id' => $produtoId, 'quantidade' => $quantidadeSolicitada]];
+            $reuso = new ReusoLogistico($this->conn);
+            $avisosReuso = $reuso->analisarCandidato(
+                $itens, $dataInicio, $dataFim, $ignorarPedidoId, $produtoId
+            );
+            $resultado['reuso_logistico'] = [];
+            foreach ($avisosReuso as $aviso) {
+                if ($aviso['tipo'] === 'LIBERAR_DEPOIS') {
+                    $proximo = $aviso['pedido_proximo'];
+                    $numero = $proximo['numero'] ?: $proximo['pedido_id'];
+                    $resultado['alertas'][] = 'O pedido #'.$numero.' com entrega em '
+                        .date('d/m/Y', strtotime($proximo['entrega']))
+                        .' depende da coleta de '.$aviso['quantidade_dependente'].' un. de '
+                        .$aviso['componente_nome'].' até '
+                        .date('d/m/Y', strtotime($aviso['coleta_recomendada_ate'])).'.';
+                    if (($resultado['nivel_alerta'] ?? 'ok') === 'ok') {
+                        $resultado['nivel_alerta'] = 'atencao';
+                    }
+                    continue;
+                }
+                $resultado['reuso_logistico'][] = $aviso;
+            }
+            if (!$resultado['disponivel'] && $resultado['reuso_logistico']) {
+                $retornos = [];
+                foreach ($resultado['reuso_logistico'] as $aviso) {
+                    $id = (int)$aviso['componente_id'];
+                    $retornos[$id] = ($retornos[$id] ?? 0) + (float)$aviso['quantidade_dependente'];
+                }
+                $faltas = [];
+                foreach (($resultado['componentes'] ?? []) as $componente) {
+                    $falta = (float)($componente['faltante_orcamento'] ?? 0);
+                    if ($falta > 0) $faltas[(int)$componente['produto_id']] = $falta;
+                }
+                if (!$faltas) $faltas[$produtoId] = (float)($resultado['faltante_orcamento'] ?? 0);
+                $coberturaCompleta = true;
+                foreach ($faltas as $id => $falta) {
+                    if (($retornos[$id] ?? 0) < $falta) $coberturaCompleta = false;
+                }
+                foreach ($resultado['alertas'] as $alerta) {
+                    if (!str_starts_with($alerta, 'Quantidade insuficiente')
+                        && !str_starts_with($alerta, 'Componente indisponível:')) {
+                        $coberturaCompleta = false;
+                    }
+                }
+                if ($coberturaCompleta) {
+                    $resultado['disponivel'] = true;
+                    $resultado['nivel_alerta'] = 'atencao';
+                    $resultado['alertas'] = array_values(array_filter(
+                        $resultado['alertas'],
+                        static fn($alerta) => !str_starts_with($alerta, 'Quantidade insuficiente')
+                            && !str_starts_with($alerta, 'Componente indisponível:')
+                    ));
+                }
+            }
+            if ($resultado['reuso_logistico'] && ($resultado['nivel_alerta'] ?? 'ok') === 'ok') {
+                $resultado['nivel_alerta'] = 'atencao';
+            }
+        } catch (Throwable $e) {
+            error_log('[reuso_logistico] ' . $e->getMessage());
+        }
+        return $resultado;
     }
 
     private function consultarDisponibilidadeInterna(
@@ -269,7 +335,7 @@ class EstoqueMovimentacao {
         if ($temPeriodo) {
             $janelaInicio = (clone $inicioConsulta)->modify('-15 days')->format('Y-m-d H:i:s');
             $janelaFim = (clone $fimConsulta)->modify('+15 days')->format('Y-m-d H:i:s');
-            foreach ($this->obterAgendaProduto($principalId, $janelaInicio, $janelaFim, $ignorarPedidoId) as $reserva) {
+            foreach ($this->obterAgendaProduto($principalId, $janelaInicio, $janelaFim, $ignorarPedidoId, $inicioConsulta) as $reserva) {
                 $inicioReserva = new DateTime($reserva['inicio_dt']);
                 $fimReserva = new DateTime($reserva['fim_dt']);
                 if (!$this->intervalosSeSobrepoem($inicioConsulta, $fimConsulta, $inicioReserva, $fimReserva)) continue;
@@ -280,7 +346,7 @@ class EstoqueMovimentacao {
                     $comprometidoPrincipal += (float)$reserva['quantidade'];
                 }
             }
-            foreach ($this->obterAgendaProduto($adicionalId, $janelaInicio, $janelaFim, $ignorarPedidoId) as $reserva) {
+            foreach ($this->obterAgendaProduto($adicionalId, $janelaInicio, $janelaFim, $ignorarPedidoId, $inicioConsulta) as $reserva) {
                 $inicioReserva = new DateTime($reserva['inicio_dt']);
                 $fimReserva = new DateTime($reserva['fim_dt']);
                 if (!$this->intervalosSeSobrepoem($inicioConsulta, $fimConsulta, $inicioReserva, $fimReserva)) continue;
@@ -433,7 +499,8 @@ class EstoqueMovimentacao {
             $produtoId,
             $janelaAgendaInicio->format('Y-m-d H:i:s'),
             $janelaAgendaFim->format('Y-m-d H:i:s'),
-            $ignorarPedidoId
+            $ignorarPedidoId,
+            $inicioConsulta
         );
 
         $comprometido = 0;
@@ -814,7 +881,8 @@ class EstoqueMovimentacao {
         int $produtoId,
         string $dataJanelaInicio,
         string $dataJanelaFim,
-        ?int $ignorarPedidoId = null
+        ?int $ignorarPedidoId = null,
+        ?DateTime $inicioConsulta = null
     ): array {
         try {
             $inicioJanela = $this->normalizarDateTimeLivre($dataJanelaInicio, 'inicio');
@@ -939,6 +1007,12 @@ class EstoqueMovimentacao {
                 );
 
                 if (!$inicio || !$fim) {
+                    continue;
+                }
+
+                // A entrega anterior tem prioridade sobre uma saída posterior.
+                // A saída posterior continua a enxergar a anterior como compromisso.
+                if ($inicioConsulta && $inicio > $inicioConsulta) {
                     continue;
                 }
 

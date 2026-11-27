@@ -28,7 +28,7 @@ class ProducaoPendente
 
     public function listar(array $filtros = []): array
     {
-        $sql = "SELECT pp.*, c.nome AS cliente_nome,
+        $sql = "SELECT pp.*, c.nome AS cliente_nome, pe.numero AS pedido_numero,
                        p.nome_produto AS produto_nome,
                        cp.nome_produto AS componente_nome,
                        cp.tipo_produto AS componente_tipo,
@@ -39,6 +39,7 @@ class ProducaoPendente
                        cp.observacoes AS componente_observacoes
                 FROM {$this->tabela} pp
                 LEFT JOIN clientes c ON c.id = pp.cliente_id
+                LEFT JOIN pedidos pe ON pe.id = pp.pedido_id
                 LEFT JOIN produtos p ON p.id = pp.produto_id
                 LEFT JOIN produtos cp ON cp.id = pp.componente_id
                 WHERE 1 = 1";
@@ -67,7 +68,9 @@ class ProducaoPendente
             $params[':data_ate'] = $this->normalizarData($filtros['data_ate']);
         }
 
-        $sql .= " ORDER BY FIELD(pp.status, 'PENDENTE', 'PROGRAMADA', 'PRODUZIDA', 'ENCERRADA', 'CANCELADA'),
+        $sql .= " ORDER BY CASE WHEN pp.status IN ('PENDENTE','PROGRAMADA')
+                               AND pp.descricao_item LIKE 'Produção decidida%' THEN 0 ELSE 1 END,
+                          FIELD(pp.status, 'PENDENTE', 'PROGRAMADA', 'PRODUZIDA', 'ENCERRADA', 'CANCELADA'),
                           COALESCE(pp.data_entrega, pp.data_evento, '9999-12-31') ASC, pp.id DESC";
         $stmt = $this->conn->prepare($sql);
         $stmt->execute($params);
@@ -169,6 +172,57 @@ class ProducaoPendente
             WHERE id = :id");
         $stmt->execute([':status' => $novoStatus, ':usuario' => $usuarioId, ':id' => $id]);
         $this->registrarHistorico($id, 'STATUS_ALTERADO', $atual['status'], $novoStatus, $observacao, $usuarioId);
+    }
+
+    /** Encaminha uma falta temporal para produção, preservando o vínculo com o pedido. */
+    public function decidirProduzirFaltaLogistica(int $id, ?int $usuarioId = null): void
+    {
+        $atual = $this->obterPorId($id);
+        if (!$atual || !str_starts_with((string)$atual['descricao_item'], 'Ação logística')
+            || !in_array($atual['status'], ['PENDENTE', 'PROGRAMADA'], true)) {
+            throw new RuntimeException('Esta ação logística não está aberta para decisão.');
+        }
+        if (empty($atual['pedido_id']) || empty($atual['componente_id'])) {
+            throw new RuntimeException('A ficha precisa estar vinculada ao pedido e à peça física.');
+        }
+        $propriaTransacao = !$this->conn->inTransaction();
+        if ($propriaTransacao) $this->conn->beginTransaction();
+        try {
+            // Recalcula antes de decidir: a data ou o estoque podem ter mudado em outra tela.
+            $this->sincronizarCoresNovasDoPedido((int)$atual['pedido_id'], $usuarioId);
+            $atual = $this->obterPorId($id);
+            if (!$atual || !str_starts_with((string)$atual['descricao_item'], 'Ação logística')
+                || !in_array($atual['status'], ['PENDENTE', 'PROGRAMADA'], true)) {
+                throw new RuntimeException('A necessidade mudou. Atualize a ficha antes de decidir.');
+            }
+            $nome = $atual['componente_nome'] ?: $atual['produto_nome'] ?: 'peça física';
+            $this->atualizarDados($id, [
+                'descricao_item' => 'Produção decidida — falta temporal: ' . $nome,
+                'observacoes' => "Decisão operacional: não antecipar a coleta; encaminhar a falta para produção/reposição. "
+                    . "A produção não aumenta o estoque automaticamente.\n\n" . (string)$atual['observacoes'],
+            ], $usuarioId);
+            $this->registrarHistorico($id, 'DECISAO_PRODUZIR', $atual['status'], $atual['status'],
+                'Coleta mantida. Falta temporal encaminhada à produção; cancelamento automático se a data ou disponibilidade resolver a falta.', $usuarioId);
+            if ($propriaTransacao) $this->conn->commit();
+        } catch (Throwable $e) {
+            if ($propriaTransacao && $this->conn->inTransaction()) $this->conn->rollBack();
+            throw $e;
+        }
+    }
+
+    /** Reavalia fichas abertas de outros pedidos depois de uma mudança de agenda. */
+    public function sincronizarDecisoesLogisticasAbertas(?int $usuarioId = null, ?int $ignorarPedidoId = null): void
+    {
+        if (!$this->schemaInstalado()) return;
+        $q = $this->conn->query("SELECT DISTINCT pedido_id FROM {$this->tabela}
+            WHERE pedido_id IS NOT NULL AND status IN ('PENDENTE','PROGRAMADA')
+              AND (descricao_item LIKE 'Ação logística%' OR descricao_item LIKE 'Produção decidida%')
+              AND data_entrega >= CURRENT_DATE()");
+        foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $pedidoId) {
+            if ((int)$pedidoId !== $ignorarPedidoId) {
+                $this->sincronizarCoresNovasDoPedido((int)$pedidoId, $usuarioId);
+            }
+        }
     }
 
     public function opcoesClientes(): array
@@ -434,7 +488,7 @@ class ProducaoPendente
                     'produto'=>$item];
             }
         }
-        $faltas = []; $saldos = [];
+        $faltas = []; $saldos = []; $estoquesFisicos = [];
         foreach ($demanda as $cid=>$quantidade) {
             $consulta = $estoque->consultarDisponibilidadePeriodo((int)$cid,
                 $cab['data_entrega'], $cab['hora_entrega'], $cab['turno_entrega'],
@@ -445,6 +499,7 @@ class ProducaoPendente
             }
             $faltas[$cid] = max(0, (float)($consulta['faltante_orcamento'] ?? 0));
             $saldos[$cid] = (float)($consulta['livre_periodo'] ?? 0);
+            $estoquesFisicos[$cid] = (float)($consulta['estoque_total'] ?? 0);
         }
         foreach ($demandaPool as $pid=>$quantidade) {
             $consulta = $estoque->consultarDisponibilidadePeriodo((int)$pid,
@@ -457,6 +512,17 @@ class ProducaoPendente
             $cid = (int)$pools[$pid]['produto_adicional_id'];
             $faltas[$cid] = max(0,(float)($consulta['faltante_orcamento'] ?? 0));
             $saldos[$cid] = (float)($consulta['livre_periodo'] ?? 0);
+            $estoquesFisicos[$cid] = (float)($consulta['estoque_total'] ?? 0);
+        }
+        $reusoPorComponente = [];
+        try {
+            require_once __DIR__ . '/ReusoLogistico.php';
+            $avisosReuso = (new ReusoLogistico($this->conn))->analisarCandidato(
+                $contexto, $cab['data_entrega'], $cab['data_devolucao_prevista'], $pedidoId
+            );
+            foreach ($avisosReuso as $aviso) $reusoPorComponente[(int)$aviso['componente_id']][] = $aviso;
+        } catch (Throwable $e) {
+            error_log('[producao/logistica] ' . $e->getMessage());
         }
         $criados = 0; $atribuido = [];
         foreach ($porProduto as $pid=>$pecas) {
@@ -480,9 +546,18 @@ class ProducaoPendente
                 $necessaria = max(array_map(static fn($i)=>(float)$i['quantidade'], $grupo));
                 $faltante = max($faltantes);
                 $item = reset($grupo)['produto'];
+                $pendenciaLogistica = true;
+                foreach ($faltantes as $cid=>$qtdFalta) {
+                    $demandaFisica = (float)($demanda[$cid] ?? $grupo[$cid]['quantidade']);
+                    if ($demandaFisica > (float)($estoquesFisicos[$cid] ?? 0)) {
+                        $pendenciaLogistica = false;
+                        break;
+                    }
+                }
                 $rotulo = $tipo === 'CAPAS' ? 'Reposição de capas: '
                     : ($tipo === 'COLCHOES' ? 'Produção de colchão assento e encosto: '
                     : 'Produção de componente: ');
+                if ($pendenciaLogistica) $rotulo = 'Ação logística — coleta/regularização: ';
                 $descricao = $rotulo.$item['nome_produto'];
                 $detalhes = [];
                 foreach ($grupo as $cid=>$info) {
@@ -494,26 +569,44 @@ class ProducaoPendente
                         trim((string)$p['descricao_detalhada']), trim((string)$p['observacoes'])
                     ]));
                 }
-                $observacoes = 'Necessidade física calculada pelo estoque compartilhado no período. '
-                    .'A produção não movimenta estoque automaticamente.' . "\n\n"
-                    .implode("\n\n",array_unique($detalhes));
+                $observacoes = ($pendenciaLogistica
+                    ? 'As peças existem no acervo, mas estão comprometidas no período. Decidir se é possível antecipar a coleta e conferir o retorno antes da próxima entrega. Se não for possível, verificar outra peça ou produção/reposição somente quando viável. Esta ficha não determina fabricação automática.'
+                    : 'Necessidade física calculada pelo estoque compartilhado no período. A produção não movimenta estoque automaticamente.')
+                    . "\n\n" .implode("\n\n",array_unique($detalhes));
+                if ($pendenciaLogistica) {
+                    foreach (array_keys($faltantes) as $cid) {
+                        foreach (($reusoPorComponente[$cid] ?? []) as $aviso) {
+                            $outro = $aviso['tipo'] === 'LIBERAR_DEPOIS' ? $aviso['pedido_proximo'] : $aviso['pedido_anterior'];
+                            $observacoes .= "\n\nPedido relacionado #" . ($outro['numero'] ?: $outro['pedido_id'])
+                                . '; retornar ao menos ' . $aviso['quantidade_dependente'] . ' un. de '
+                                . $aviso['componente_nome'] . ' até ' . $aviso['coleta_recomendada_ate']
+                                . ' (véspera da próxima entrega).';
+                        }
+                    }
+                }
                 $placeholders = implode(',',array_fill(0,count($ids),'?'));
-                $busca = $this->conn->prepare("SELECT id,componente_id,observacoes,status FROM {$this->tabela}
+                $busca = $this->conn->prepare("SELECT id,componente_id,descricao_item,observacoes,status FROM {$this->tabela}
                     WHERE pedido_id=? AND produto_id=? AND componente_id IN ($placeholders)
                       AND status IN ('PENDENTE','PROGRAMADA','ENCERRADA')
-                      AND (descricao_item LIKE 'Produção de %' OR descricao_item LIKE 'Reposição de %')
+                      AND (descricao_item LIKE 'Produção de %' OR descricao_item LIKE 'Reposição de %'
+                           OR descricao_item LIKE 'Ação logística%' OR descricao_item LIKE 'Produção decidida%')
                     ORDER BY FIELD(status,'PENDENTE','PROGRAMADA','ENCERRADA'), id");
                 $busca->execute(array_merge([$pedidoId,$pid],$ids));
                 $existentes = $busca->fetchAll(PDO::FETCH_ASSOC);
                 if ($existentes) {
                     $id = (int)$existentes[0]['id']; $ativos[$id]=true;
+                    $producaoDecidida = $pendenciaLogistica
+                        && str_starts_with((string)$existentes[0]['descricao_item'], 'Produção decidida');
+                    if ($producaoDecidida) {
+                        $descricao = (string)$existentes[0]['descricao_item'];
+                    }
                     $dados = ['componente_id'=>(int)$existentes[0]['componente_id'],
                         'descricao_item'=>$descricao, 'cor'=>$tipo==='CAPAS'
                             ? ($grupo[$principal]['peca']['cor'] ?: $item['cor_produto'])
                             : ($item['cor_produto'] ?: $grupo[$principal]['peca']['cor']),
                         'quantidade_solicitada'=>$necessaria,'quantidade_faltante'=>$faltante,
                         'data_entrega'=>$cab['data_entrega']];
-                    if ($existentes[0]['status'] === 'PENDENTE') $dados['observacoes'] = $observacoes;
+                    if ($existentes[0]['status'] === 'PENDENTE' && !$producaoDecidida) $dados['observacoes'] = $observacoes;
                     $this->atualizarDados($id,$dados,$usuarioId);
                     if ($existentes[0]['status'] === 'ENCERRADA') {
                         $this->alterarStatus($id,'PENDENTE','Necessidade voltou após atualização do pedido/estoque.', $usuarioId);
@@ -551,7 +644,8 @@ class ProducaoPendente
             WHERE pedido_id=? AND status IN ('PENDENTE','PROGRAMADA')
               AND componente_id IS NOT NULL
               AND (descricao_item LIKE 'Produção de %' OR descricao_item LIKE 'Produção de componente: %'
-                   OR descricao_item LIKE 'Produção de colchão%')
+                   OR descricao_item LIKE 'Produção de colchão%' OR descricao_item LIKE 'Ação logística%'
+                   OR descricao_item LIKE 'Produção decidida%')
             ORDER BY componente_id,id");
         $q->execute([$pedidoId]);
         $porComponente = [];
@@ -621,7 +715,8 @@ class ProducaoPendente
         $q = $this->conn->prepare("SELECT id FROM {$this->tabela}
             WHERE pedido_id=? AND origem_tipo='PEDIDO' AND status IN ('PENDENTE','PROGRAMADA')
               AND (descricao_item LIKE 'Nova capa/cor:%' OR descricao_item LIKE 'Novo guardanapo/cor:%' OR descricao_item LIKE 'Forração/costura para o pedido:%'
-                   OR descricao_item LIKE 'Produção de %' OR descricao_item LIKE 'Reposição de %')");
+                   OR descricao_item LIKE 'Produção de %' OR descricao_item LIKE 'Reposição de %'
+                   OR descricao_item LIKE 'Ação logística%' OR descricao_item LIKE 'Produção decidida%')");
         $q->execute([$pedidoId]);
         foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
             if (!isset($ativos[(int)$id])) {
