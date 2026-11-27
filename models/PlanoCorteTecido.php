@@ -41,6 +41,20 @@ class PlanoCorteTecido
             ];
         }
         $numero=static fn($v)=>(float)str_replace(',','.',(string)$v);
+        // Bares: a ficha informa comprimento a comprar × largura inteira do rolo.
+        // A leitura genérica abaixo considera a primeira medida como largura,
+        // o que faria uma frente de 3,60 m parecer mais larga que o tecido.
+        if (preg_match('/PLANO DE CORTE[^\n]*Oxford[^\n]*rolo de 1[,.]50 m/iu',$texto)
+            && preg_match('/largura de 1[,.]50 m, com 20 cm/iu',$texto)
+            && preg_match('/2 peças de (\d+(?:[,.]\d+)?)\s*[x×]\s*1[,.]50 m para laterais/iu',$texto,$laterais)
+            && preg_match('/1 peça de (\d+(?:[,.]\d+)?)\s*[x×]\s*1[,.]50 m para frente/iu',$texto,$frente)
+            && preg_match('/1 peça de (\d+(?:[,.]\d+)?)\s*[x×]\s*1[,.]50 m para tampo/iu',$texto,$tampo)) {
+            return [
+                ['nome'=>'Laterais','largura'=>150,'comprimento'=>$numero($laterais[1])*100,'por_unidade'=>2],
+                ['nome'=>'Frente','largura'=>150,'comprimento'=>$numero($frente[1])*100,'por_unidade'=>1],
+                ['nome'=>'Tampo','largura'=>150,'comprimento'=>$numero($tampo[1])*100,'por_unidade'=>1],
+            ];
+        }
         // Plano com reaproveitamento explícito: o tampo está dentro da sobra da saia.
         if(preg_match('/saia\s+inteira\s*(?:de\s*)?(\d+(?:[,.]\d+)?)\s*[x×]\s*(\d+(?:[,.]\d+)?)\s*m/iu',$texto,$saia)
             && preg_match('/tampo\s*(?:de\s*)?(\d+(?:[,.]\d+)?)\s*[x×]\s*(\d+(?:[,.]\d+)?)\s*m/iu',$texto,$tampo)
