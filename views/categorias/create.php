@@ -44,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // Tentar criar a categoria
         if ($categoria->criar()) {
-            $iconeEscolhido = $_POST['icone_categoria'] ?? '📦'; $iconesPermitidos = ['📦','🛋️','🪑','🟫','🧊','🍸','🧵','🌈','🛏️','🔲','🍽️','◻️','🧶']; if (!in_array($iconeEscolhido, $iconesPermitidos, true)) { $iconeEscolhido = '📦'; } $db->prepare('UPDATE categorias SET icone=? WHERE id=?')->execute([$iconeEscolhido, $categoria->id]);
+            $iconeEscolhido = $_POST['icone_categoria'] ?? '📦'; $iconesPermitidos = ['📦','🛋️','🪑','🛝','🟫','🧊','🍸','🧵','🌈','🛏️','🔲','🍽️','◻️','🧶']; if (!in_array($iconeEscolhido, $iconesPermitidos, true)) { $iconeEscolhido = '📦'; } $db->prepare('UPDATE categorias SET icone=? WHERE id=?')->execute([$iconeEscolhido, $categoria->id]);
             $_SESSION['message'] = "Categoria '" . htmlspecialchars($categoria->nome) . "' criada com sucesso!";
             redirect('views/categorias/index.php'); // Volta para a lista de categorias
         } else {

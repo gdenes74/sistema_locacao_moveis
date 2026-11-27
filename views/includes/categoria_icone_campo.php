@@ -1,5 +1,5 @@
 <?php
-$iconesCategoria = ['📦'=>'Genérico','🛋️'=>'Sofá / Lounge','🪑'=>'Cadeira / Banqueta','🟫'=>'Mesa / Madeira','🧊'=>'Cubo','🍸'=>'Bar / Bistrô','🧵'=>'Tecido / Forração','🌈'=>'Cores','🛏️'=>'Cama Thai','🔲'=>'Pufe','🍽️'=>'Sousplat / Mesa posta','◻️'=>'Guardanapo / Toalha','🧶'=>'Tapete'];
+$iconesCategoria = ['📦'=>'Genérico','🛋️'=>'Sofá / Lounge','🪑'=>'Cadeira / Banqueta','🛝'=>'Parque / Balanço','🟫'=>'Mesa / Madeira','🧊'=>'Cubo','🍸'=>'Bar / Bistrô','🧵'=>'Tecido / Forração','🌈'=>'Cores','🛏️'=>'Cama Thai','🔲'=>'Pufe','🍽️'=>'Sousplat / Mesa posta','◻️'=>'Guardanapo / Toalha','🧶'=>'Tapete'];
 $iconeAtual = $_POST['icone_categoria'] ?? '';
 if (!$iconeAtual && !empty($categoria->id)) {
     $consultaIcone = $db->prepare('SELECT icone FROM categorias WHERE id=?');

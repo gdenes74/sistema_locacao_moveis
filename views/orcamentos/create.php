@@ -785,6 +785,7 @@ include_once __DIR__ . '/../includes/header.php';
                     </div>
                 </div>
 
+                <?php include __DIR__ . '/painel_atendimento.inc.php'; ?>
                 <!-- Itens do Orçamento -->
                 <div class="card card-info card-outline">
                     <div class="card-header">
@@ -1709,6 +1710,7 @@ $(document).ready(function() {
     function obterTextoStatusDisponibilidade(response) {
         const classe = obterClasseStatusDisponibilidade(response);
         if (classe === 'indisponivel') return 'INDISPONÍVEL';
+        if (response.reuso_logistico && response.reuso_logistico.length) return 'DEPENDE DE COLETA';
         if (classe === 'atencao') return 'ATENÇÃO';
         return 'DISPONÍVEL';
     }
@@ -1735,6 +1737,18 @@ $(document).ready(function() {
         html += `<div class="painel-box"><strong>Neste orçamento</strong><div class="painel-valor-principal">${reservadoAtual}</div><div class="painel-subtexto">Incluindo esta linha e as repetidas</div></div>`;
         html += `<div class="painel-box"><strong>Livre após orçamento</strong><div class="painel-valor-principal">${livreApos}</div>${faltante > 0 ? `<div class="painel-subtexto font-weight-bold">Faltando ${faltante}</div>` : '<div class="painel-subtexto">Saldo projetado</div>'}</div>`;
         html += '</div>';
+
+        if (response.reuso_logistico && response.reuso_logistico.length) {
+            const avisos = response.reuso_logistico.map(function(aviso) {
+                const anterior = aviso.pedido_anterior || {}, proximo = aviso.pedido_proximo || {};
+                const dataBr = valor => /^\d{4}-\d{2}-\d{2}$/.test(valor || '') ? valor.split('-').reverse().join('/') : (valor || '');
+                const origem = anterior.pedido_id ? `pedido #${escapeHtml(anterior.numero || anterior.pedido_id)}` : 'este pedido';
+                const destino = proximo.pedido_id ? `pedido #${escapeHtml(proximo.numero || proximo.pedido_id)}` : 'este pedido';
+                const prazo = escapeHtml(dataBr(aviso.coleta_recomendada_ate));
+                return `<div class="mt-2"><strong>${escapeHtml(aviso.quantidade_dependente)} un. de ${escapeHtml(aviso.componente_nome)}</strong> precisam voltar do ${origem} para a entrega do ${destino} em ${escapeHtml(dataBr(proximo.entrega))}. Coleta prevista: ${escapeHtml(dataBr(anterior.coleta))}. <strong>${aviso.antecipar_coleta ? 'Coleta prevista depois do ideal; avalie antecipar para' : 'Ideal: recolher até'} ${prazo}</strong> para conferir e preparar o transporte.</div>`;
+            }).join('');
+            html += `<div class="painel-box mt-2 border border-light"><strong>DECISÃO OPERACIONAL — DEPENDE DA COLETA</strong><div class="mt-1">${response.disponivel === false ? 'A quantidade não está disponível no período informado.' : 'A locação é possível se o retorno ocorrer a tempo.'}</div>${avisos}<div class="mt-2">Se a coleta não for possível, verifique outra peça. Produzir ou repor só quando for viável para este item; caso contrário, ajuste a locação.</div></div>`;
+        }
 
         if (response.consulta_periodo_valida === false) {
             html += '<div class="painel-box mt-2">Informe data de entrega e devolução para análise temporal completa.</div>';
@@ -1837,6 +1851,9 @@ if (response.produto_composto && response.componentes && response.componentes.le
         let detalhe = estoqueSobDemanda ? '· Serviço sob demanda' : `· Ped. ${comprometido} · Orç. ${reservadoAtual} · Livre ${livreApos}`;
         if (faltante > 0) {
             detalhe = `· Faltando ${faltante}`;
+        }
+        if (response.reuso_logistico && response.reuso_logistico.length) {
+            detalhe += ' · COLETA NECESSÁRIA';
         }
 
         return `<span class="status-principal">${statusTexto}</span><span class="status-detalhe">${detalhe}</span>`;
@@ -2065,14 +2082,8 @@ function consultarDisponibilidadeAjax(produtoId, quantidade, callbackSucesso, ca
 
 
     function atualizarListaProdutosAposSelecao() {
-        $('#busca_produto').val('').focus();
-        if ($('#busca_categoria_produto').val()) {
-            setTimeout(function() {
-                carregarSugestoesProdutos();
-            }, 80);
-        } else {
-            $('#sugestoes_produtos').empty().hide();
-        }
+        $('#busca_produto').val('').blur();
+        $('#sugestoes_produtos').empty().hide();
     }
 
     function abrirFotoProduto(fotoUrl, nomeProduto) {
@@ -3522,14 +3533,14 @@ $('#data_devolucao_prevista').on('change dp.change', function() {
     $('#btnUsarEnderecoCliente').on('click', function() {
     // 1. Pega os dados do cliente selecionado
     var clienteSelecionado = $('#cliente_id').select2('data');
+    const data = clienteSelecionado?.[0]?.clienteData || $('#cliente_id option:selected').data('clienteData');
 
     // 2. Garante que há um cliente selecionado
-    if (!clienteSelecionado || clienteSelecionado.length === 0 || !clienteSelecionado[0].clienteData) {
+    if (!data) {
         toastr.info('Por favor, selecione um cliente primeiro.', 'Aviso');
         return;
     }
     
-    let data = clienteSelecionado[0].clienteData;
     let enderecoCompleto = (data.endereco || '') + (data.cidade ? ((data.endereco ? ', ' : '') + data.cidade) : '');
     let localEventoInput = $('#local_evento');
 
@@ -3740,7 +3751,7 @@ if (empty($_SESSION['mobel_color_catalog_token'])) {
 }
 $inline_js_setup .= "\nwindow.MOBEL_FORRACAO_BASE = " . json_encode(BASE_URL) . ";";
 $inline_js_setup .= "\nwindow.MOBEL_COLOR_CATALOG_TOKEN = " . json_encode($_SESSION['mobel_color_catalog_token']) . ";";
-$extra_js = [BASE_URL . '/assets/js/motor_recoloracao.js', BASE_URL . '/assets/js/forracao_orcamento_pedido.js?v=20261110-modal-cor-1', BASE_URL . '/assets/js/variantes_capa_orcamento_pedido.js?v=20261110-guardanapo-1', BASE_URL . '/assets/js/resumo_disponibilidade_componentes.js'];
+$extra_js = [BASE_URL . '/assets/js/motor_recoloracao.js', BASE_URL . '/assets/js/forracao_orcamento_pedido.js?v=20261125-reconexao', BASE_URL . '/assets/js/variantes_capa_orcamento_pedido.js?v=20261110-guardanapo-1', BASE_URL . '/assets/js/resumo_disponibilidade_componentes.js'];
 $extra_js = array_map(static function ($src) {
     $arquivo = __DIR__ . '/../../assets/js/' . basename(parse_url($src, PHP_URL_PATH));
     return is_file($arquivo) ? preg_replace('/\\?.*$/', '', $src) . '?v=' . filemtime($arquivo) : $src;

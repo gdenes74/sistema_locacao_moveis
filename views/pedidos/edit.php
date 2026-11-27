@@ -71,7 +71,7 @@ if (!empty($produtoIdsPedido)) {
     try {
         $idsMeta = array_keys($produtoIdsPedido);
         $placeholdersMeta = implode(',', array_fill(0, count($idsMeta), '?'));
-        $stmtMeta = $db->prepare("SELECT p.id, COALESCE(p.eh_conjunto, 0) AS eh_conjunto, p.subcategoria_id, c.id AS categoria_id
+        $stmtMeta = $db->prepare("SELECT p.id, COALESCE(p.eh_conjunto, 0) AS eh_conjunto, p.subcategoria_id, c.id AS categoria_id, p.preco_locacao, p.preco_venda, p.preco_manual_obrigatorio
                                   FROM produtos p
                                   LEFT JOIN subcategorias s ON s.id = p.subcategoria_id
                                   LEFT JOIN categorias c ON c.id = s.categoria_id
@@ -661,7 +661,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         if (!$pedidoModel->recalcularValores($pedidoId)) {
             throw new Exception("Pedido atualizado, mas houve um problema ao recalcular os valores finais. Edite o pedido para corrigir.");
         }
-        (new ProducaoPendente($db))->sincronizarCoresNovasDoPedido((int)$pedidoId, isset($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null);
+        $producaoPendente = new ProducaoPendente($db);
+        $usuarioProducao = isset($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null;
+        $producaoPendente->sincronizarCoresNovasDoPedido((int)$pedidoId, $usuarioProducao);
+        $producaoPendente->sincronizarDecisoesLogisticasAbertas($usuarioProducao, (int)$pedidoId);
 
         $db->commit();
         $_SESSION['success_message'] = "Pedido #" . htmlspecialchars($pedidoDados['numero']) . " atualizado com sucesso!";
@@ -1024,6 +1027,16 @@ include_once __DIR__ . '/../includes/header.php';
                     $categoriaIdLinha = $produtoMetaLinha['categoria_id'] ?? '';
                     $subcategoriaIdLinha = $produtoMetaLinha['subcategoria_id'] ?? '';
                     $ehConjuntoLinha = $isLinhaConjunto ? 1 : (int)($produtoMetaLinha['eh_conjunto'] ?? 0);
+                    $campoPrecoCatalogo = match ($item['tipo'] ?? 'locacao') {
+                        'locacao' => 'preco_locacao',
+                        'venda' => 'preco_venda',
+                        default => null,
+                    };
+                    $precoCatalogo = $campoPrecoCatalogo ? ($produtoMetaLinha[$campoPrecoCatalogo] ?? null) : null;
+                    $mostrarPrecoCatalogo = !$isLinhaItemConjunto && !$isItemManual
+                        && empty($produtoMetaLinha['preco_manual_obrigatorio'])
+                        && (float)$precoCatalogo > 0
+                        && round((float)$precoCatalogo, 2) !== round((float)$item['preco_unitario'], 2);
                 ?>
                 <tr class="item-pedido-row<?= $classeConjunto ?>" data-index="<?= $index + 1 ?>" data-tipo-linha="<?= $tipoLinha ?>" data-categoria-id="<?= htmlspecialchars((string)$categoriaIdLinha) ?>" data-subcategoria-id="<?= htmlspecialchars((string)$subcategoriaIdLinha) ?>" data-eh-conjunto="<?= $ehConjuntoLinha ?>" style="<?= $estiloLinha ?>">
                     <td style="<?= $isLinhaItemConjunto ? 'padding-left: 28px;' : '' ?>">
@@ -1050,7 +1063,16 @@ include_once __DIR__ . '/../includes/header.php';
                     </td>
                     <td class="status-disponibilidade-cell text-center"><div class="disponibilidade-contexto status-neutro"><span class="status-principal">CONSULTAR</span><span class="status-detalhe">· aguardando consulta</span></div></td>
                     <td><input type="number" name="quantidade[]" class="form-control form-control-sm quantity-input item-qtd text-center" value="<?= htmlspecialchars($item['quantidade'] ?? 0) ?>" min="0" style="width: 70px;" data-valor-original="<?= htmlspecialchars($item['quantidade'] ?? 0) ?>"></td>
-                    <td><input type="text" name="valor_unitario[]" class="form-control form-control-sm valor_unitario_item text-right money-input item-valor-unitario" value="<?= $precoUnitario ?>" <?= $precoReadonly ?>></td>
+                    <td>
+                        <input type="text" name="valor_unitario[]" class="form-control form-control-sm valor_unitario_item text-right money-input item-valor-unitario" value="<?= $precoUnitario ?>" <?= $precoReadonly ?>>
+                        <?php if ($mostrarPrecoCatalogo): ?>
+                            <div class="alert alert-warning p-2 mt-1 mb-0 small aviso-preco-catalogo">
+                                No catálogo, R$ <?= number_format((float)$precoCatalogo, 2, ',', '.') ?> por unidade.
+                                <button type="button" class="btn btn-xs btn-outline-primary btn-preco-catalogo" data-preco="<?= number_format((float)$precoCatalogo, 2, '.', '') ?>">Usar preço atual</button>
+                                <button type="button" class="btn btn-xs btn-outline-secondary btn-manter-preco">Manter</button>
+                            </div>
+                        <?php endif; ?>
+                    </td>
                     <td><input type="text" name="desconto_item[]" class="form-control form-control-sm desconto_item text-right money-input" value="<?= $descontoItem ?>" <?= $precoReadonly ?>></td>
                     <td class="subtotal_item_display text-right font-weight-bold"><?= $subtotalItem ?></td>
                     <td>
@@ -2775,6 +2797,7 @@ $(document).ready(function() {
         }
 
         $row.find('.item-valor-unitario').val(formatCurrency(precoNovo)).prop('readonly', ehItemConjuntoFinal);
+        $row.find('.aviso-preco-catalogo').remove();
         $row.find('.desconto_item').val(formatCurrency(0)).prop('readonly', ehItemConjuntoFinal);
 
         const obsAtual = ($row.find('.observacoes_item_input').val() || '').trim();
@@ -2901,6 +2924,7 @@ $(document).ready(function() {
     function obterTextoStatusDisponibilidade(response) {
         const classe = obterClasseStatusDisponibilidade(response);
         if (classe === 'indisponivel') return 'INDISPONÍVEL';
+        if (response.reuso_logistico && response.reuso_logistico.length) return 'DEPENDE DE COLETA';
         if (classe === 'atencao') return 'ATENÇÃO';
         return 'DISPONÍVEL';
     }
@@ -2927,6 +2951,18 @@ $(document).ready(function() {
         html += `<div class="painel-box"><strong>Neste pedido</strong><div class="painel-valor-principal">${reservadoAtual}</div><div class="painel-subtexto">Incluindo esta linha e as repetidas</div></div>`;
         html += `<div class="painel-box"><strong>Livre após pedido</strong><div class="painel-valor-principal">${livreApos}</div>${faltante > 0 ? `<div class="painel-subtexto font-weight-bold">Faltando ${faltante}</div>` : '<div class="painel-subtexto">Saldo projetado</div>'}</div>`;
         html += '</div>';
+
+        if (response.reuso_logistico && response.reuso_logistico.length) {
+            const avisos = response.reuso_logistico.map(function(aviso) {
+                const anterior = aviso.pedido_anterior || {}, proximo = aviso.pedido_proximo || {};
+                const dataBr = valor => /^\d{4}-\d{2}-\d{2}$/.test(valor || '') ? valor.split('-').reverse().join('/') : (valor || '');
+                const origem = anterior.pedido_id ? `pedido #${escapeHtml(anterior.numero || anterior.pedido_id)}` : 'este pedido';
+                const destino = proximo.pedido_id ? `pedido #${escapeHtml(proximo.numero || proximo.pedido_id)}` : 'este pedido';
+                const prazo = escapeHtml(dataBr(aviso.coleta_recomendada_ate));
+                return `<div class="mt-2"><strong>${escapeHtml(aviso.quantidade_dependente)} un. de ${escapeHtml(aviso.componente_nome)}</strong> precisam voltar do ${origem} para a entrega do ${destino} em ${escapeHtml(dataBr(proximo.entrega))}. Coleta prevista: ${escapeHtml(dataBr(anterior.coleta))}. <strong>${aviso.antecipar_coleta ? 'Coleta prevista depois do ideal; avalie antecipar para' : 'Ideal: recolher até'} ${prazo}</strong> para conferir e preparar o transporte.</div>`;
+            }).join('');
+            html += `<div class="painel-box mt-2 border border-light"><strong>DECISÃO OPERACIONAL — DEPENDE DA COLETA</strong><div class="mt-1">${response.disponivel === false ? 'A quantidade não está disponível no período informado.' : 'A locação é possível se o retorno ocorrer a tempo.'}</div>${avisos}<div class="mt-2">Se a coleta não for possível, verifique outra peça. Produzir ou repor só quando for viável para este item; caso contrário, ajuste a locação.</div></div>`;
+        }
 
         if (response.consulta_periodo_valida === false) {
             html += '<div class="painel-box mt-2">Informe data de entrega e devolução para análise temporal completa.</div>';
@@ -3013,6 +3049,9 @@ $(document).ready(function() {
         let detalhe = estoqueSobDemanda ? '· Serviço sob demanda' : `· Ped. ${comprometido} · Ped. atual ${reservadoAtual} · Livre ${livreApos}`;
         if (faltante > 0) {
             detalhe = `· Faltando ${faltante}`;
+        }
+        if (response.reuso_logistico && response.reuso_logistico.length) {
+            detalhe += ' · COLETA NECESSÁRIA';
         }
 
         return `<span class="status-principal">${statusTexto}</span><span class="status-detalhe">${detalhe}</span>`;
@@ -4253,6 +4292,16 @@ $('#data_devolucao_prevista').on('change dp.change', function() {
         }
     });
 
+    $('#tabela_itens_pedido').on('click', '.btn-preco-catalogo, .btn-manter-preco', function() {
+        const $botao = $(this);
+        const $aviso = $botao.closest('.aviso-preco-catalogo');
+        if ($botao.hasClass('btn-preco-catalogo')) {
+            $botao.closest('td').find('.item-valor-unitario').val(formatCurrency(Number($botao.data('preco'))));
+            calcularTotaisPedido();
+        }
+        $aviso.remove();
+    });
+
     function inicializarConjuntosExistentes() {
         let ultimoConjuntoIndex = null;
 
@@ -4360,7 +4409,12 @@ $('#data_devolucao_prevista').on('change dp.change', function() {
                     );
                     $(newOption).data('clienteData', response.cliente);
                     $(newOption).attr('data-cliente-full-data', JSON.stringify(response.cliente));
-                    $('#cliente_id').append(newOption).trigger('change');
+                    $('#cliente_id').append(newOption).trigger('change').trigger({
+                        type: 'select2:select',
+                        params: {
+                            data: { id: response.cliente.id, text: newOption.text, clienteData: response.cliente }
+                        }
+                    });
                     $('#formNovoClienteModal')[0].reset();
                 } else {
                     toastr.error(response.message, 'Erro');
@@ -4393,7 +4447,7 @@ if (empty($_SESSION['mobel_color_catalog_token'])) {
 }
 $inline_js_setup = ($inline_js_setup ?? '') . "\nwindow.MOBEL_FORRACAO_BASE = " . json_encode(BASE_URL) . ";";
 $inline_js_setup .= "\nwindow.MOBEL_COLOR_CATALOG_TOKEN = " . json_encode($_SESSION['mobel_color_catalog_token']) . ";";
-$extra_js = [BASE_URL . '/assets/js/motor_recoloracao.js', BASE_URL . '/assets/js/forracao_orcamento_pedido.js?v=20261110-modal-cor-1', BASE_URL . '/assets/js/variantes_capa_orcamento_pedido.js?v=20261110-guardanapo-1', BASE_URL . '/assets/js/resumo_disponibilidade_componentes.js'];
+$extra_js = [BASE_URL . '/assets/js/motor_recoloracao.js', BASE_URL . '/assets/js/forracao_orcamento_pedido.js?v=20261125-reconexao', BASE_URL . '/assets/js/variantes_capa_orcamento_pedido.js?v=20261110-guardanapo-1', BASE_URL . '/assets/js/resumo_disponibilidade_componentes.js'];
 $extra_js = array_map(static function ($src) {
     $arquivo = __DIR__ . '/../../assets/js/' . basename(parse_url($src, PHP_URL_PATH));
     return is_file($arquivo) ? preg_replace('/\\?.*$/', '', $src) . '?v=' . filemtime($arquivo) : $src;
