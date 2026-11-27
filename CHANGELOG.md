@@ -3,6 +3,33 @@
 Este registro acompanha o código versionado. Dados de clientes, estoque, fotografias
 enviadas e backups pertencem à instalação local e não são publicados neste repositório.
 
+## 27/11/2026 — Reuso logístico, decisão de produção e atendimento semanal
+
+### Logística e disponibilidade
+
+- Pedidos consecutivos passaram a identificar quando a nova entrega depende da coleta e do retorno físico de outro pedido.
+- O diagnóstico considera componentes compartilhados dos produtos compostos, respeita a ordem cronológica e sugere antecipação da coleta quando aplicável.
+- A ficha operacional registra a decisão entre ajustar a logística ou produzir/substituir material; a pendência é cancelada quando datas ou estoque eliminam a falta.
+
+### Catálogo, seleção e preços
+
+- Filtros comerciais de categoria e subcategoria foram refinados em pedidos e orçamentos, com ícones configuráveis e imagens maiores.
+- A seleção recolhe e reabre preservando o contexto da categoria, e o endereço do cliente volta a ficar disponível após o cadastro rápido.
+- Na edição, o sistema informa divergência entre o preço salvo e o preço atual do catálogo, preservando a decisão comercial do usuário.
+
+### Motor de cores e produção
+
+- A cor escolhida no conjunto comercial é propagada aos módulos internos compatíveis.
+- Mestres aprovados são recarregados após reconexão e os dados preenchidos permanecem na tela quando o salvamento falha.
+- Produtos compostos válidos podem originar mestre visual, modelos inativos deixam a fila operacional e a conversão de orçamento sincroniza a forração com a produção.
+- O plano de corte dos bares forrados passou a respeitar a largura útil de 1,50 m do Oxford e a somar corretamente o consumo linear.
+
+### Atendimento
+
+- Foi criado painel semanal com orçamentos em aberto e pedidos confirmados, navegação entre semanas e acesso direto às fichas.
+
+Este marco continua pertencendo à **V2 em desenvolvimento**. Não representa publicação em ambiente de produção.
+
 ## 13/11/2026 — Catálogo navegável, disponibilidade composta e produção integrada
 
 ### Catálogo e seleção comercial

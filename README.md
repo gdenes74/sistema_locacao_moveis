@@ -62,6 +62,25 @@ subcategorias Forrado, Madeira e Preto, com resultados correspondentes; uma
 categoria com apenas uma subcategoria manteve o seletor visível. A revisão
 visual do portfólio e a captura de telas continuam como próximo marco.
 
+## Continuação da V2 — novembro de 2026
+
+A disponibilidade passou a reconhecer o **reuso logístico entre pedidos**:
+uma entrega pode depender da coleta e do retorno dos mesmos componentes físicos
+usados por outro evento. A operação pode antecipar a coleta ou registrar a
+decisão de produzir/substituir material, mantendo a origem e o histórico da
+pendência sem movimentar estoque automaticamente.
+
+O motor visual ganhou propagação de cor nos módulos de conjuntos comerciais,
+recuperação após reconexão e vínculo mais estável entre mestre aprovado,
+orçamento, pedido e produção. O cálculo de tecido dos bares forrados passou a
+considerar corretamente a largura útil do Oxford e o consumo linear.
+
+Também foi acrescentado um painel semanal de atendimento, reunindo orçamentos
+em aberto e pedidos confirmados. Este repositório ainda representa uma **V2 em
+desenvolvimento local**, com dados reais usados na homologação operacional. A
+publicação como software de produção depende de autenticação, revisão de
+segurança, backup, ambiente separado e implantação controlada.
+
 ---
 
 # 📖 Sobre o Projeto
