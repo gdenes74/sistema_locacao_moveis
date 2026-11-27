@@ -151,7 +151,7 @@ class MotorCores
         if($id){$s=$this->conn->prepare('SELECT ativo FROM familias_variantes WHERE id=?');$s->execute([$id]);if(!$s->fetchColumn())throw new DomainException('Reative a família antes de editar sua configuração.');}
         $s=$this->conn->prepare("SELECT tipo_produto FROM produtos WHERE id=?");$s->execute([$produto]);
         if(strtoupper((string)$s->fetchColumn())!=='COMPOSTO')throw new DomainException('Selecione um produto montado (composto). Cadastre a composição na edição do produto.');
-        $s=$this->conn->prepare('SELECT COUNT(*) FROM produto_composicao WHERE produto_pai_id=? AND quantidade>0');$s->execute([$produto]);
+        $s=$this->conn->prepare('SELECT COUNT(*) FROM produtos p WHERE p.id=? AND (EXISTS (SELECT 1 FROM produto_composicao pc WHERE pc.produto_pai_id=p.id AND pc.quantidade>0) OR (p.eh_conjunto=1 AND EXISTS (SELECT 1 FROM produto_conjunto_grupos g WHERE g.produto_conjunto_id=p.id)))');$s->execute([$produto]);
         if(!(int)$s->fetchColumn())throw new DomainException('Este produto precisa de uma composição antes de entrar no motor.');
         $s=$this->conn->prepare('SELECT nome FROM familias_variantes WHERE produto_generico_id=? AND ativo=1 AND id<>? LIMIT 1');$s->execute([$produto,$id]);
         if($nome=$s->fetchColumn())throw new DomainException('O produto já está configurado em “'.$nome.'”. Edite essa família.');
@@ -190,7 +190,7 @@ class MotorCores
         $existente = $q->fetchColumn();
         if ($existente) return (int)$existente;
 
-        $q = $this->conn->prepare('SELECT COUNT(*) FROM produto_composicao WHERE produto_pai_id=? AND quantidade>0');
+        $q = $this->conn->prepare('SELECT COUNT(*) FROM produtos p WHERE p.id=? AND (EXISTS (SELECT 1 FROM produto_composicao pc WHERE pc.produto_pai_id=p.id AND pc.quantidade>0) OR (p.eh_conjunto=1 AND EXISTS (SELECT 1 FROM produto_conjunto_grupos g WHERE g.produto_conjunto_id=p.id)))');
         $q->execute([$produtoId]);
         if (!(int)$q->fetchColumn()) {
             throw new DomainException('Este produto ainda não tem composição. Cadastre a estrutura, capa/tecido ou serviço antes de criar o mestre.');
@@ -410,6 +410,7 @@ class MotorCores
                 LEFT JOIN familias_variantes f ON f.id = m.familia_variante_id
                 LEFT JOIN produtos p ON p.id = m.produto_origem_id
                 LEFT JOIN variantes_imagem v ON v.modelo_imagem_id = m.id
+                WHERE m.ativo = 1
                 GROUP BY m.id
                 ORDER BY m.atualizado_em DESC, m.id DESC";
         return $this->conn->query($sql)->fetchAll(PDO::FETCH_ASSOC);

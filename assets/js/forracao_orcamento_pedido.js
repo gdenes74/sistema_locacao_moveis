@@ -85,7 +85,8 @@
           return dados;
         });
       detalhes.set(produtoId, consulta);
-      consulta.catch(() => { if (detalhes.get(produtoId) === consulta) detalhes.delete(produtoId); });
+      const limpar = () => { if (detalhes.get(produtoId) === consulta) detalhes.delete(produtoId); };
+      consulta.then(limpar, limpar);
     }
     return detalhes.get(produtoId);
   }
@@ -141,6 +142,21 @@
     }
     else img.remove();
   }
+  function aplicarCorDoConjunto(linhaPai, cor) {
+    if (!linhaPai.matches('.item-conjunto-row')) return;
+    const grupo = linhaPai.dataset.index;
+    if (!grupo) return;
+    linhaPai.closest('tbody')?.querySelectorAll('.item-conjunto-filho-row').forEach(filho => {
+      if (filho.dataset.conjuntoPaiIndex !== grupo) return;
+      const seletor = filho.querySelector('.mobel-forracao-cor select');
+      if (!seletor) return;
+      const valor = cor ? [...seletor.options].find(opcao => opcao.text === cor.nome)?.value : '';
+      if (valor === undefined || seletor.value === valor) return;
+      seletor.value = valor;
+      seletor.dispatchEvent(new Event('change', {bubbles:true}));
+    });
+  }
+
   async function prepararLinha(linha, produtoId) {
     const dados = await obterDetalhes(produtoId);
     if (!linha.isConnected || Number(linha.querySelector('input[name="produto_id[]"]')?.value) !== produtoId || !dados.cores) return;
@@ -172,16 +188,18 @@
         const minhaVersao = ++versao;
         const cor = dados.cores.find(c => String(c.id) === select.value);
         if (!cor) { restaurarImagem(linha); aviso.textContent='Cor a definir: foto de serviço e estoque da estrutura.'; return; }
-        if (!dados.modelo) {
+        aviso.textContent=`Montando prévia de ${cor.nome}…`;
+        try {
+          const {modelo} = await obterDetalhes(produtoId);
+          if (minhaVersao !== versao || !bloco.isConnected) return;
+          if (!modelo) {
           restaurarImagem(linha);
           const img = linha.querySelector('.foto-produto-linha');
           if (img) img.dataset.nomeProduto=`${nomeContextual(linha,cor)} (foto de referência; prévia indisponível)`;
           aviso.textContent='Cor anotada; falta aprovar o mestre para gerar a foto ilustrativa.';
-          return;
-        }
-        aviso.textContent=`Montando prévia de ${cor.nome}…`;
-        try {
-          const imagem = await montar(Number(dados.modelo.id),cor);
+            return;
+          }
+          const imagem = await montar(Number(modelo.id),cor);
           if (minhaVersao !== versao || !linha.isConnected
               || Number(linha.querySelector('input[name="produto_id[]"]')?.value) !== produtoId) return;
           const img = imagemDaLinha(linha);
@@ -202,6 +220,7 @@
         const rotulo = linha.querySelector('.observacoes_item_label');
         if (rotulo) rotulo.style.display = obs.value ? '' : 'none';
         obs.dispatchEvent(new Event('change',{bubbles:true}));
+        aplicarCorDoConjunto(linha, cor);
         atualizar();
       });
       obs.addEventListener('input',() => {
@@ -215,6 +234,14 @@
     const select = bloco.querySelector('select');
     select.value = achada ? String(achada.id) : '';
     bloco._atualizar();
+    if (linha.matches('.item-conjunto-row')) {
+      if (achada) aplicarCorDoConjunto(linha, achada);
+    } else if (linha.matches('.item-conjunto-filho-row')) {
+      const pai = [...(linha.closest('tbody')?.querySelectorAll('.item-conjunto-row') || [])]
+        .find(item => item.dataset.index === linha.dataset.conjuntoPaiIndex);
+      const corPai = pai?.querySelector('.mobel-forracao-cor select')?.selectedOptions[0];
+      if (corPai?.value) aplicarCorDoConjunto(pai, {nome:corPai.text});
+    }
   }
   async function prepararImpressao(linha, produtoId) {
     linha.dataset.mobelForracaoEstado='carregando';
@@ -263,7 +290,7 @@
         prepararLinha(linha,produtoId).then(() => {
           const b=linha.querySelector('.mobel-forracao-cor');
           if (b) b.dataset.produtoId=String(produtoId);
-        }).catch(erro => console.warn('Cores da forração: nova tentativa em instantes.', erro));
+        }).catch(erro => console.warn('Cores da forração indisponíveis.', erro));
       });
       document.querySelectorAll('.mobel-forracao-impressao').forEach(linha => {
         const produtoId=Number(linha.dataset.produtoId || 0);
@@ -286,7 +313,7 @@
           catalogo = new Set(dados.produtos.map(p => Number(p.produto_id)));
           agendar();
         })
-        .catch(erro => console.warn('Catálogo de forração: nova tentativa em instantes.', erro))
+        .catch(erro => console.warn('Catálogo de forração indisponível.', erro))
         .finally(() => { consultaCatalogo = null; });
     };
     document.addEventListener('change', e => { if (e.target.matches('input[name="produto_id[]"]')) agendar(); });
@@ -301,6 +328,15 @@
     document.addEventListener('focusin',e=>{
       if(e.target.matches('.observacoes_item_input')) agendar();
     });
+    const retomarConsultaDeCores = () => {
+      carregarCatalogo();
+      agendar();
+      document.querySelectorAll('.mobel-forracao-cor').forEach(bloco => {
+        if (bloco.querySelector('select')?.value) bloco._atualizar?.();
+      });
+    };
+    window.addEventListener('focus', retomarConsultaDeCores);
+    window.addEventListener('online', retomarConsultaDeCores);
     carregarCatalogo();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',iniciar);

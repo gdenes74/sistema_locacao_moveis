@@ -331,8 +331,9 @@
     finally { if (tentativa === versao) verPrevia.disabled = false; }
   });
 
-  form.addEventListener('submit', evento => {
-    if (!imagem || !produto?.value || (pontos.length > 0 && pontos.length < 3)) { evento.preventDefault(); return; }
+  form.addEventListener('submit', async evento => {
+    evento.preventDefault();
+    if (salvar.disabled || !imagem || !produto?.value || (pontos.length > 0 && pontos.length < 3)) return;
     const base = document.createElement('canvas');
     base.width = base.height = 800;
     base.getContext('2d').drawImage(imagem, 0, 0, 800, 800);
@@ -346,5 +347,23 @@
     document.getElementById('regioes').value = JSON.stringify(areasAtuais());
     salvar.disabled = true;
     estado.textContent = 'Salvando o modelo mestre…';
+    try {
+      const resposta = await fetch(form.action, {
+        method: 'POST',
+        body: new URLSearchParams(new FormData(form)),
+        credentials: 'same-origin',
+      });
+      if (resposta.ok && resposta.redirected && new URL(resposta.url).pathname.endsWith('/produtos/cores_imagens.php')) {
+        window.location.assign(resposta.url);
+        return;
+      }
+      const pagina = new DOMParser().parseFromString(await resposta.text(), 'text/html');
+      const erro = pagina.querySelector('.alert-danger')?.textContent.trim();
+      estado.textContent = erro || 'Não foi possível confirmar o salvamento. Confira sua sessão e tente novamente.';
+    } catch {
+      estado.textContent = 'Falha de conexão ao salvar. As marcações continuam na tela.';
+    } finally {
+      salvar.disabled = false;
+    }
   });
 })();

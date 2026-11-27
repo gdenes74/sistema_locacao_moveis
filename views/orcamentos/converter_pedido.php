@@ -4,6 +4,7 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../models/Pedido.php';
 require_once __DIR__ . '/../../models/Orcamento.php';
 require_once __DIR__ . '/../../models/NumeracaoSequencial.php';
+require_once __DIR__ . '/../../models/ProducaoPendente.php';
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
@@ -129,6 +130,11 @@ try {
     if (!$stmt_update->execute([$orcamento_id])) {
         throw new Exception('Erro ao atualizar status do orçamento');
     }
+
+    (new ProducaoPendente($db))->sincronizarCoresNovasDoPedido(
+        (int)$pedido_id,
+        isset($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null
+    );
 
     $db->commit();
 
